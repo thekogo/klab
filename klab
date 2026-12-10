@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# klab — local CKA practice simulator
+set -u
+KLAB_HOME="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib/common.sh
+source "$KLAB_HOME/lib/common.sh"
+
+SET="${KLAB_SET:-cka-a}"
+SET_DIR="$KLAB_HOME/scenarios/$SET"
+SESSION_FILE="$STATE_DIR/session-$SET"
+EXAM_MINUTES=120
+IMAGE="kindest/node:v1.37.0"
+
+usage() {
+  cat <<'EOF'
+klab — local CKA practice simulator (kind-based)
+
+  klab up [--fast]     raise inotify limits (sudo), create clusters, apply all scenario setups
+  klab down            delete both clusters, restore original inotify limits (sudo)
+  klab reset           down + up (re-apply all scenario setups)
+  klab start           start/restart the 120-minute exam session timer
+  klab time            show remaining session time
+  klab questions       list all questions (id, domain, points)
+  klab q <n>           show question n (1..17)
+  klab score           run all verifiers: overall %, per-question subtask breakdown
+  klab solution <n>    show the official solution for question n (asks to confirm)
+  klab verify <n>      run only question n's verifier (debugging aid)
+  klab ssh <node>      shell into a node (cluster1-master1, cluster1-worker1, cluster2-master1)
+
+Environment:
+  export KUBECONFIG=$KLAB_HOME/.state/klab.kubeconfig
+  Contexts: cluster1, cluster2   (kubectl -c cluster1 ... / the k1/k2 helpers)
+EOF
+}
+
+ensure_state() { mkdir -p "$STATE_DIR"; }
+
+merge_kubeconfigs() {
+  ensure_state
+  export PATH="$HOME/.local/bin:$PATH"
+  local c
+  for c in cluster1 cluster2; do
+    kind get kubeconfig --name "$c" > "$STATE_DIR/ctx-$c.yaml" 2>/dev/null || {
+      echo "kind kubeconfig for '$c' not found" >&2; return 1; }
+    KUBECONFIG="$STATE_DIR/ctx-$c.yaml" kubectl config rename-context "kind-$c" "$c" >/dev/null
+  done
+  KUBECONFIG="$STATE_DIR/ctx-cluster1.yaml:$STATE_DIR/ctx-cluster2.yaml" \
+    kubectl config view --flatten > "$KUBECONFIG_KLAB"
+  kubectl config use-context cluster1 >/dev/null
+  echo "kubeconfig written: $KUBECONFIG_KLAB (contexts: $(kubectl config get-contexts -o name | tr '\n' ' '))"
+}
+
+# ---- inotify limits ----
+# kind with several nodes exhausts the default inotify instance limit (128):
+# kube-proxy then crashes with "too many open files", Service IPs stop working,
+# metrics-server dies, and namespace deletion hangs on API discovery.
+# `up` raises the limits temporarily (runtime sysctl, not persisted) and saves
+# the originals; `down` restores them.
+INOTIFY_ORIG="$STATE_DIR/inotify.orig"
+INOTIFY_MIN_INSTANCES=512
+INOTIFY_MIN_WATCHES=524288
+
+inotify_raise() {
+  local inst watches
+  inst="$(sysctl -n fs.inotify.max_user_instances)"
+  watches="$(sysctl -n fs.inotify.max_user_watches)"
+  if [ "$inst" -ge "$INOTIFY_MIN_INSTANCES" ] && [ "$watches" -ge "$INOTIFY_MIN_WATCHES" ]; then
+    return 0
+  fi
+  ensure_state
+  # keep the very first originals if up is run repeatedly
+  [ -f "$INOTIFY_ORIG" ] || echo "$inst $watches" > "$INOTIFY_ORIG"
+  local new_inst=$(( inst > INOTIFY_MIN_INSTANCES ? inst : INOTIFY_MIN_INSTANCES ))
+  local new_watches=$(( watches > INOTIFY_MIN_WATCHES ? watches : INOTIFY_MIN_WATCHES ))
+  echo "raising inotify limits temporarily (instances $inst->$new_inst, watches $watches->$new_watches; sudo)..."
+  if ! sudo sysctl -q -w fs.inotify.max_user_instances="$new_inst" fs.inotify.max_user_watches="$new_watches"; then
+    echo "ERROR: could not raise inotify limits; kind clusters will be unstable." >&2
+    rm -f "$INOTIFY_ORIG"
+    return 1
+  fi
+}
+
+inotify_restore() {
+  [ -f "$INOTIFY_ORIG" ] || return 0
+  local inst watches
+  read -r inst watches < "$INOTIFY_ORIG"
+  echo "restoring inotify limits (instances=$inst, watches=$watches; sudo)..."
+  sudo sysctl -q -w fs.inotify.max_user_instances="$inst" fs.inotify.max_user_watches="$watches" \
+    && rm -f "$INOTIFY_ORIG" \
+    || echo "WARN: could not restore inotify limits (originals kept in $INOTIFY_ORIG)" >&2
+}
+
+# Existing clusters may still be crash-looping from an earlier run with low
+# inotify limits (backoff up to 5 min). Restart unready kube-proxy/metrics-server
+# pods on cluster1 so they pick up the raised limits now. cluster2 is left
+# alone: q13 breaks its scheduler on purpose, so deleted pods would stay Pending.
+heal_cluster1() {
+  local bad
+  bad="$(k1 -n kube-system get pods -l k8s-app=kube-proxy --no-headers 2>/dev/null | awk '$2 !~ /^1\/1$/' | wc -l)"
+  [ "$bad" -gt 0 ] || return 0
+  echo "cluster1 kube-proxy unhealthy ($bad pod(s)), restarting..."
+  k1 -n kube-system delete pod -l k8s-app=kube-proxy --wait=false >/dev/null 2>&1
+  k1 -n kube-system rollout status ds/kube-proxy --timeout=120s >/dev/null 2>&1 \
+    || echo "WARN: kube-proxy still not ready on cluster1" >&2
+  k1 -n kube-system delete pod -l k8s-app=metrics-server --wait=false >/dev/null 2>&1 || true
+}
+
+# Setups delete+recreate their namespaces; wait for any Terminating ones
+# (they hang while an aggregated API such as metrics.k8s.io is unavailable).
+wait_namespaces_gone() {
+  local ctx n i
+  for ctx in "$CTX1" "$CTX2"; do
+    for i in $(seq 1 60); do
+      n="$(kubectl --context "$ctx" get ns --no-headers 2>/dev/null | awk '$2=="Terminating"' | wc -l)"
+      [ "$n" -eq 0 ] && break
+      [ "$i" -eq 1 ] && echo "waiting for $n terminating namespace(s) on $ctx..."
+      sleep 2
+    done
+    [ "$n" -eq 0 ] || echo "WARN: $n namespace(s) still Terminating on $ctx; check: kubectl --context $ctx get apiservice" >&2
+  done
+}
+
+cmd_up() {
+  local fast=0
+  [ "${1:-}" = "--fast" ] && fast=1
+  export PATH="$HOME/.local/bin:$PATH"
+  inotify_raise || return 1
+  for c in cluster1 cluster2; do
+    if kind get clusters 2>/dev/null | grep -qx "$c"; then
+      echo "cluster '$c' already exists, skipping create"
+    else
+      echo "creating kind cluster '$c'..."
+      kind create cluster --image "$IMAGE" --config "$KLAB_HOME/clusters/$c.yaml" --wait 120s || return 1
+    fi
+  done
+  merge_kubeconfigs
+  heal_cluster1
+  # base addons on cluster1: metrics-server (HPA questions)
+  if [ "$fast" = 0 ]; then
+    echo "installing metrics-server on cluster1..."
+    k1 apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml >/dev/null
+    k1 -n kube-system patch deploy metrics-server --type=json \
+       -p='[{"op":"add","path":"/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]' >/dev/null
+    k1 -n kube-system rollout status deploy metrics-server --timeout=120s >/dev/null 2>&1 \
+      && echo "metrics-server ready" || echo "WARN: metrics-server not ready yet (HPA questions need it)"
+  fi
+  wait_namespaces_gone
+  apply_all_setups
+  echo
+  echo "Environment ready. Start the clock:  klab start"
+}
+
+apply_all_setups() {
+  echo "applying scenario setups for set '$SET'..."
+  local d
+  for d in "$SET_DIR"/q[0-9][0-9]-*; do
+    [ -d "$d" ] || continue
+    [ -f "$d/setup.sh" ] || continue
+    # run cluster-breaking setups (q13) LAST so other questions' pods schedule first
+    case "$(basename "$d")" in *controlplane*) continue ;; esac
+    echo "  setup $(basename "$d")"
+    ( cd "$d" && QID="$(basename "$d")" bash setup.sh ) >/dev/null 2>"$STATE_DIR/setup-$(basename "$d").log" \
+      || echo "    WARN: setup failed, see $STATE_DIR/setup-$(basename "$d").log"
+  done
+  for d in "$SET_DIR"/q[0-9][0-9]-*controlplane; do
+    [ -d "$d" ] && [ -f "$d/setup.sh" ] || continue
+    echo "  setup $(basename "$d") (last — leaves cluster2 scheduler broken, by design)"
+    ( cd "$d" && QID="$(basename "$d")" bash setup.sh ) >/dev/null 2>"$STATE_DIR/setup-$(basename "$d").log" \
+      || echo "    WARN: setup failed, see $STATE_DIR/setup-$(basename "$d").log"
+  done
+}
+
+cmd_down() {
+  export PATH="$HOME/.local/bin:$PATH"
+  for c in cluster1 cluster2; do kind delete cluster --name "$c" 2>/dev/null; done
+  echo "clusters deleted"
+  inotify_restore
+}
+
+cmd_start() {
+  ensure_state
+  date +%s > "$SESSION_FILE"
+  echo "session started: $(date). You have $EXAM_MINUTES minutes."
+  echo "Questions: klab questions | time left: klab time | score: klab score"
+}
+
+cmd_time() {
+  [ -f "$SESSION_FILE" ] || { echo "no session started (klab start)"; return 1; }
+  local now left
+  now=$(date +%s)
+  left=$(( now - $(cat "$SESSION_FILE") - EXAM_MINUTES*60 ))
+  local rem=$(( -left ))
+  if [ "$left" -ge 0 ]; then
+    echo "TIME IS UP ($EXAM_MINUTES min elapsed). Solutions available: klab solution <n>"
+  else
+    printf "time left: %02d:%02d\n" $((rem/60)) $((rem%60))
+  fi
+}
+
+q_dirs() { for d in "$SET_DIR"/q[0-9][0-9]-*; do [ -d "$d" ] && echo "$d"; done; }
+
+q_dir_for() {
+  local n="$1" d
+  for d in $(q_dirs); do
+    [ "$(basename "$d" | cut -c2-3)" = "$(printf '%02d' "$n")" ] && { echo "$d"; return 0; }
+  done
+  return 1
+}
+
+cmd_questions() {
+  printf "%-4s %-26s %-44s %s\n" "N" "ID" "DOMAIN" "CONTEXT"
+  local n=0 d meta domain ctx
+  for d in $(q_dirs); do
+    n=$((n+1))
+    meta=$(cat "$d/meta" 2>/dev/null || true)
+    domain=$(echo "$meta" | grep '^domain:' | cut -d' ' -f2-)
+    ctx=$(echo "$meta" | grep '^context:' | cut -d' ' -f2-)
+    printf "%-4s %-26s %-44s %s\n" "$n" "$(basename "$d")" "${domain:-?}" "${ctx:-cluster1}"
+  done
+}
+
+cmd_q() {
+  local d; d=$(q_dir_for "$1") || { echo "no question $1"; return 1; }
+  cat "$d/question.md"
+}
+
+cmd_solution() {
+  local d; d=$(q_dir_for "$1") || { echo "no question $1"; return 1; }
+  printf "Show the solution for %s? [y/N] " "$(basename "$d")"
+  read -r r
+  [ "$r" = "y" ] || [ "$r" = "Y" ] || return 0
+  cat "$d/solution.md"
+}
+
+run_verifier() { # dir -> prints PASS/FAIL lines
+  local d="$1"
+  ( cd "$d" && QID="$(basename "$d")" bash verify.sh 2>/dev/null )
+}
+
+cmd_verify_one() {
+  local d; d=$(q_dir_for "$1") || { echo "no question $1"; return 1; }
+  run_verifier "$d"
+  return 0
+}
+
+cmd_score() {
+  local total_p=0 total_f=0 tmp; tmp=$(mktemp)
+  local d qid line pass fail pct qn=0
+  printf "%-4s %-30s %s\n" "" "" ""
+  for d in $(q_dirs); do
+    qn=$((qn+1)); qid="$(basename "$d")"
+    pass=0; fail=0
+    while IFS= read -r line; do
+      case "$line" in
+        PASS*) pass=$((pass+1)); total_p=$((total_p+1));;
+        FAIL*) fail=$((fail+1)); total_f=$((total_f+1));;
+      esac
+      echo "$line" >> "$tmp"
+    done < <(run_verifier "$d")
+    if [ $((pass+fail)) -gt 0 ]; then pct=$(( 100*pass/(pass+fail) )); else pct=0; fi
+    printf "%-4s %-30s %d/%d subtasks (%d%%)\n" "$qn" "$qid" "$pass" "$((pass+fail))" "$pct"
+  done
+  echo "------------------------------------------------------------"
+  if [ $((total_p+total_f)) -gt 0 ]; then
+    echo "SCORE: $(( 100*total_p/(total_p+total_f) ))%  ($total_p passed, $total_f failed of $((total_p+total_f)) subtasks)"
+    echo
+    echo "Failed subtasks:"
+    grep '^FAIL' "$tmp" | sed 's/^/  /' || true
+  else
+    echo "no verifiable subtasks found"
+  fi
+  rm -f "$tmp"
+  return 0
+}
+
+cmd="${1:-}"; shift || true
+case "$cmd" in
+  up)       cmd_up "$@" ;;
+  down)     cmd_down ;;
+  reset)    cmd_down; cmd_up ;;
+  start)    cmd_start ;;
+  time)     cmd_time ;;
+  questions) cmd_questions ;;
+  q)        cmd_q "${1:?question number required}" ;;
+  score)    cmd_score ;;
+  verify)   cmd_verify_one "${1:?question number required}" ;;
+  solution) cmd_solution "${1:?question number required}" ;;
+  ssh)      kssh "${1:?node required}" ;;
+  -h|--help|help|'') usage ;;
+  *) echo "unknown command: $cmd"; usage; exit 1 ;;
+esac

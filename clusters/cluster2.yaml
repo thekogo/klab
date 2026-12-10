@@ -1,0 +1,8 @@
+# CKA simulator - cluster2 (second cluster, control-plane only)
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: cluster2
+networking:
+  kubeProxyMode: iptables
+nodes:
+- role: control-plane
