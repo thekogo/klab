@@ -20,6 +20,9 @@ node_container() {
     cluster1-worker1|cluster1-worker)        echo cluster1-worker ;;
     cluster1-worker2)                        echo cluster1-worker2 ;;
     cluster2-master1|cluster2-control-plane) echo cluster2-control-plane ;;
+    sandbox-master1|sandbox-control-plane)   echo sandbox-control-plane ;;
+    sandbox-worker1|sandbox-worker)          echo sandbox-worker ;;
+    sandbox-worker2)                         echo sandbox-worker2 ;;
     *) echo "" ;;
   esac
 }
@@ -27,7 +30,7 @@ node_container() {
 # ssh-like access into a node, mimicking exam `ssh cluster1-master1`
 kssh() {
   local c; c="$(node_container "$1")"
-  if [ -z "$c" ]; then echo "unknown node: $1 (try cluster1-master1, cluster1-worker1, cluster2-master1)" >&2; return 1; fi
+  if [ -z "$c" ]; then echo "unknown node: $1 (try cluster1-master1, cluster1-worker1, cluster2-master1, sandbox-master1, sandbox-worker1, sandbox-worker2)" >&2; return 1; fi
   shift
   if [ $# -eq 0 ]; then docker exec -it "$c" bash -l; else docker exec -it "$c" "$@"; fi
 }

@@ -60,6 +60,9 @@ k config get-contexts      # มี cluster1 กับ cluster2 เหมือ�
 | `./klab verify <n>` | ตรวจแค่ข้อเดียว (ใช้เช็คตอนทำ ๆ อยู่) |
 | `./klab solution <n>` | ดูเฉลย (มี confirm กันกดพลาด) |
 | `./klab ssh <node>` | shell เข้าโหนด เหมือน `ssh` ในสอบจริง |
+| `./klab sandbox up` | สร้างคลัสเตอร์เปล่า `sandbox` (1 control plane + 2 worker) ไม่มีโจทย์ ไว้ฝึกอิสระ |
+| `./klab sandbox down` | ลบคลัสเตอร์ sandbox (ไม่กระทบ cluster1/cluster2) |
+| `./klab sandbox reset` | ลบแล้วสร้าง sandbox ใหม่ให้สะอาด |
 
 โหนดที่ ssh ได้: `cluster1-master1`, `cluster1-worker1`, `cluster2-master1`
 (ในโหนดมี `kubectl` และ `crictl`; ที่ cluster2-master1 มี `etcdctl`/`etcdutl` สำหรับข้อ 15)
@@ -125,7 +128,7 @@ solution.md  เฉลยละเอียด
 ```
 klab              CLI หลัก
 lib/common.sh     helper ร่วม (k1/k2, kssh, check/check_eq/check_contains)
-clusters/         kind cluster configs (cluster1 = cp+worker, cluster2 = cp)
+clusters/         kind cluster configs (cluster1 = cp+2 workers, cluster2 = cp, sandbox = cp+2 workers)
 scenarios/cka-a/  ชุดข้อสอบ 17 ข้อ
 scenarios/AUTHORING.md  contract สำหรับเขียนข้อใหม่
 .state/           kubeconfig รวม (klab.kubeconfig), timer, setup logs

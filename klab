@@ -10,6 +10,7 @@ SET_DIR="$KLAB_HOME/scenarios/$SET"
 SESSION_FILE="$STATE_DIR/session-$SET"
 EXAM_MINUTES=120
 IMAGE="kindest/node:v1.37.0"
+KLAB_CLUSTERS="cluster1 cluster2 sandbox"
 
 usage() {
   cat <<'EOF'
@@ -27,27 +28,47 @@ klab — local CKA practice simulator (kind-based)
   klab verify <n>      run only question n's verifier (debugging aid)
   klab ssh <node>      shell into a node (cluster1-master1, cluster1-worker1, cluster2-master1)
 
+Sandbox (clean cluster for free practice, independent of the exam clusters):
+  klab sandbox up      create cluster 'sandbox': 1 control-plane + 2 workers, no scenarios
+  klab sandbox down    delete the sandbox cluster
+  klab sandbox reset   down + up (fresh, empty cluster)
+  nodes: sandbox-master1, sandbox-worker1, sandbox-worker2 (klab ssh <node>)
+
 Environment:
   export KUBECONFIG=$KLAB_HOME/.state/klab.kubeconfig
-  Contexts: cluster1, cluster2   (kubectl -c cluster1 ... / the k1/k2 helpers)
+  Contexts: cluster1, cluster2, sandbox   (kubectl --context cluster1 ... / the k1/k2 helpers)
 EOF
 }
 
 ensure_state() { mkdir -p "$STATE_DIR"; }
 
+# Rebuild the merged kubeconfig from every klab-managed kind cluster that
+# currently exists (cluster1, cluster2, sandbox). Keeps the current context
+# if it still exists, otherwise falls back to cluster1, then sandbox.
 merge_kubeconfigs() {
   ensure_state
   export PATH="$HOME/.local/bin:$PATH"
-  local c
-  for c in cluster1 cluster2; do
+  local c existing paths="" prev=""
+  existing="$(kind get clusters 2>/dev/null)"
+  prev="$(kubectl config current-context 2>/dev/null || true)"
+  for c in $KLAB_CLUSTERS; do
+    rm -f "$STATE_DIR/ctx-$c.yaml"
+    echo "$existing" | grep -qx "$c" || continue
     kind get kubeconfig --name "$c" > "$STATE_DIR/ctx-$c.yaml" 2>/dev/null || {
       echo "kind kubeconfig for '$c' not found" >&2; return 1; }
     KUBECONFIG="$STATE_DIR/ctx-$c.yaml" kubectl config rename-context "kind-$c" "$c" >/dev/null
+    paths="${paths:+$paths:}$STATE_DIR/ctx-$c.yaml"
   done
-  KUBECONFIG="$STATE_DIR/ctx-cluster1.yaml:$STATE_DIR/ctx-cluster2.yaml" \
-    kubectl config view --flatten > "$KUBECONFIG_KLAB"
-  kubectl config use-context cluster1 >/dev/null
-  echo "kubeconfig written: $KUBECONFIG_KLAB (contexts: $(kubectl config get-contexts -o name | tr '\n' ' '))"
+  if [ -z "$paths" ]; then
+    rm -f "$KUBECONFIG_KLAB"
+    return 0
+  fi
+  KUBECONFIG="$paths" kubectl config view --flatten > "$KUBECONFIG_KLAB"
+  local ctxs; ctxs="$(kubectl config get-contexts -o name)"
+  for c in "$prev" cluster1 sandbox cluster2; do
+    [ -n "$c" ] && echo "$ctxs" | grep -qx "$c" && { kubectl config use-context "$c" >/dev/null; break; }
+  done
+  echo "kubeconfig written: $KUBECONFIG_KLAB (contexts: $(echo "$ctxs" | tr '\n' ' '); current: $(kubectl config current-context))"
 }
 
 # ---- inotify limits ----
@@ -82,6 +103,15 @@ inotify_raise() {
 
 inotify_restore() {
   [ -f "$INOTIFY_ORIG" ] || return 0
+  # other klab clusters still running need the raised limits
+  local c left=""
+  for c in $KLAB_CLUSTERS; do
+    kind get clusters 2>/dev/null | grep -qx "$c" && left="$left $c"
+  done
+  if [ -n "$left" ]; then
+    echo "keeping raised inotify limits (still running:$left)"
+    return 0
+  fi
   local inst watches
   read -r inst watches < "$INOTIFY_ORIG"
   echo "restoring inotify limits (instances=$inst, watches=$watches; sudo)..."
@@ -174,7 +204,44 @@ cmd_down() {
   export PATH="$HOME/.local/bin:$PATH"
   for c in cluster1 cluster2; do kind delete cluster --name "$c" 2>/dev/null; done
   echo "clusters deleted"
+  merge_kubeconfigs >/dev/null
   inotify_restore
+}
+
+# ---- sandbox: clean 1 control-plane + 2 worker cluster, no scenarios ----
+cmd_sandbox_up() {
+  export PATH="$HOME/.local/bin:$PATH"
+  inotify_raise || return 1
+  if kind get clusters 2>/dev/null | grep -qx sandbox; then
+    echo "cluster 'sandbox' already exists, skipping create (use: klab sandbox reset for a fresh one)"
+  else
+    echo "creating kind cluster 'sandbox' (1 control-plane + 2 workers)..."
+    kind create cluster --image "$IMAGE" --config "$KLAB_HOME/clusters/sandbox.yaml" --wait 120s || return 1
+  fi
+  merge_kubeconfigs
+  kubectl --context sandbox get nodes -o wide
+  echo
+  echo "Sandbox ready. Use it with:"
+  echo "  export KUBECONFIG=$KUBECONFIG_KLAB"
+  echo "  kubectl config use-context sandbox"
+  echo "  klab ssh sandbox-master1 | sandbox-worker1 | sandbox-worker2"
+}
+
+cmd_sandbox_down() {
+  export PATH="$HOME/.local/bin:$PATH"
+  kind delete cluster --name sandbox 2>/dev/null
+  echo "sandbox deleted"
+  merge_kubeconfigs >/dev/null
+  inotify_restore
+}
+
+cmd_sandbox() {
+  case "${1:-up}" in
+    up)    cmd_sandbox_up ;;
+    down)  cmd_sandbox_down ;;
+    reset) cmd_sandbox_down; cmd_sandbox_up ;;
+    *) echo "usage: klab sandbox [up|down|reset]"; return 1 ;;
+  esac
 }
 
 cmd_start() {
@@ -286,6 +353,7 @@ case "$cmd" in
   verify)   cmd_verify_one "${1:?question number required}" ;;
   solution) cmd_solution "${1:?question number required}" ;;
   ssh)      kssh "${1:?node required}" ;;
+  sandbox)  cmd_sandbox "$@" ;;
   -h|--help|help|'') usage ;;
   *) echo "unknown command: $cmd"; usage; exit 1 ;;
 esac
