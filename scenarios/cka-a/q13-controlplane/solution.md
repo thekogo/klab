@@ -20,8 +20,8 @@ ls /etc/kubernetes/manifests/
 # kube-scheduler.yaml MISSING  <- static pod manifest was removed
 
 # a backup exists from the incident:
-ls /tmp/q13-kube-scheduler.yaml
-cp /tmp/q13-kube-scheduler.yaml /etc/kubernetes/manifests/kube-scheduler.yaml
+ls /var/backups/q13-kube-scheduler.yaml
+cp /var/backups/q13-kube-scheduler.yaml /etc/kubernetes/manifests/kube-scheduler.yaml
 ```
 
 The kubelet on the control-plane node watches `/etc/kubernetes/manifests/` and
