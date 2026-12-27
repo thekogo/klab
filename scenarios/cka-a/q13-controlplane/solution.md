@@ -1,6 +1,6 @@
 # Solution 13 — Control-Plane Component Down
 
-All commands against `cluster1`; node work via `ssh cluster2-master1`.
+All commands against `cluster2`; node work via `ssh cluster2-master1`.
 
 ## 1. Identify and restore the broken component
 

@@ -1,6 +1,6 @@
 # Question 13 — Control-Plane Component Down
 
-Users report that **new pods never start** on `cluster1` — they stay `Pending`
+Users report that **new pods never start** on `cluster2` — they stay `Pending`
 forever. Deployments that are already running are unaffected, but nothing new
 gets scheduled. The on-call engineer suspects a control-plane component is
 down on the control-plane node.
