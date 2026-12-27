@@ -129,10 +129,20 @@ solution.md  เฉลยละเอียด
 klab              CLI หลัก
 lib/common.sh     helper ร่วม (k1/k2, kssh, check/check_eq/check_contains)
 clusters/         kind cluster configs (cluster1 = cp+2 workers, cluster2 = cp, sandbox = cp+2 workers)
+                  cluster1 + sandbox ใช้ Calico เป็น CNI (disableDefaultCNI) เพื่อให้ NetworkPolicy บังคับใช้จริง
 scenarios/cka-a/  ชุดข้อสอบ 17 ข้อ
 scenarios/AUTHORING.md  contract สำหรับเขียนข้อใหม่
 .state/           kubeconfig รวม (klab.kubeconfig), timer, setup logs
 ```
+
+## CNI: Calico (สำหรับ NetworkPolicy)
+
+cluster1 และ sandbox สร้างด้วย `disableDefaultCNI: true` แล้ว klab ลง Calico
+(`CALICO_VERSION` ในสคริปต์ `klab`) ให้อัตโนมัติหลังสร้างคลัสเตอร์ — NetworkPolicy
+จึงบล็อก traffic จริง (ข้อ 8 ตรวจด้วยการยิง traffic) ส่วน cluster2 ยังใช้ kindnet
+
+คลัสเตอร์ที่สร้างไว้ก่อนเปลี่ยนมาใช้ Calico ยังเป็น kindnet อยู่ (`klab up` จะเตือน)
+ต้องสร้างใหม่: `./klab reset` (ล้างคำตอบทั้งหมด) หรือ `./klab sandbox reset`
 
 ## ขอบเขต v1 (ข้อจำกัดที่ควรรู้)
 

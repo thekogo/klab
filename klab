@@ -11,6 +11,10 @@ SESSION_FILE="$STATE_DIR/session-$SET"
 EXAM_MINUTES=120
 IMAGE="kindest/node:v1.37.0"
 KLAB_CLUSTERS="cluster1 cluster2 sandbox"
+# Calico CNI for clusters whose kind config sets disableDefaultCNI (cluster1,
+# sandbox): kindnet does not reliably enforce NetworkPolicy, Calico does.
+CALICO_VERSION="v3.33.1"
+CALICO_MANIFEST="https://raw.githubusercontent.com/projectcalico/calico/$CALICO_VERSION/manifests/calico.yaml"
 
 usage() {
   cat <<'EOF'
@@ -52,7 +56,7 @@ merge_kubeconfigs() {
   existing="$(kind get clusters 2>/dev/null)"
   prev="$(kubectl config current-context 2>/dev/null || true)"
   for c in $KLAB_CLUSTERS; do
-    rm -f "$STATE_DIR/ctx-$c.yaml"
+    rm -f "$STATE_DIR/ctx-$c.yaml" "$STATE_DIR/ctx-$c.raw.yaml"
     echo "$existing" | grep -qx "$c" || continue
     kind get kubeconfig --name "$c" > "$STATE_DIR/ctx-$c.yaml" 2>/dev/null || {
       echo "kind kubeconfig for '$c' not found" >&2; return 1; }
@@ -150,18 +154,72 @@ wait_namespaces_gone() {
   done
 }
 
+# ---- cluster creation + CNI ----
+wants_calico() { grep -Eq '^[[:space:]]*disableDefaultCNI:[[:space:]]*true' "$KLAB_HOME/clusters/$1.yaml"; }
+
+# kubectl against one kind cluster by its own kubeconfig (works before merge)
+kc() {
+  local c="$1"; shift
+  ensure_state; local cfg="$STATE_DIR/ctx-$c.raw.yaml"
+  kind get kubeconfig --name "$c" > "$cfg" 2>/dev/null || return 1
+  KUBECONFIG="$cfg" kubectl "$@"
+}
+
+install_calico() {
+  local c="$1"
+  # Calico's pool defaults to 192.168.0.0/16; set it to the kind podSubnet
+  local cidr manifest="$STATE_DIR/calico-$CALICO_VERSION.yaml"
+  cidr="$(awk '$1=="podSubnet:"{print $2; exit}' "$KLAB_HOME/clusters/$c.yaml")"
+  [ -n "$cidr" ] || { echo "ERROR: no networking.podSubnet in clusters/$c.yaml" >&2; return 1; }
+  if [ ! -s "$manifest" ]; then
+    curl -fsSL "$CALICO_MANIFEST" -o "$manifest.tmp" && mv "$manifest.tmp" "$manifest" || {
+      rm -f "$manifest.tmp"; echo "ERROR: could not download $CALICO_MANIFEST" >&2; return 1; }
+  fi
+  echo "installing Calico $CALICO_VERSION on '$c' (pod CIDR $cidr, NetworkPolicy enforcement)..."
+  sed -e 's|# - name: CALICO_IPV4POOL_CIDR|- name: CALICO_IPV4POOL_CIDR|' \
+      -e "s|#   value: \"192.168.0.0/16\"|  value: \"$cidr\"|" "$manifest" \
+    | kc "$c" apply --server-side -f - >/dev/null || {
+    echo "ERROR: could not apply Calico manifest to '$c'" >&2; return 1; }
+  kc "$c" -n kube-system rollout status ds/calico-node --timeout=300s >/dev/null \
+    || { echo "ERROR: calico-node not ready on '$c'" >&2; return 1; }
+  kc "$c" -n kube-system rollout status deploy/calico-kube-controllers --timeout=180s >/dev/null 2>&1 || true
+  kc "$c" wait --for=condition=Ready nodes --all --timeout=180s >/dev/null \
+    || { echo "ERROR: nodes of '$c' not Ready after Calico install" >&2; return 1; }
+  kc "$c" -n kube-system rollout status deploy/coredns --timeout=180s >/dev/null 2>&1 || true
+  echo "Calico ready on '$c'"
+}
+
+# create_cluster <name>: create from clusters/<name>.yaml; skip if it exists.
+create_cluster() {
+  local c="$1"
+  if kind get clusters 2>/dev/null | grep -qx "$c"; then
+    echo "cluster '$c' already exists, skipping create"
+    if wants_calico "$c" && kc "$c" -n kube-system get ds kindnet >/dev/null 2>&1; then
+      echo "WARN: '$c' was created with kindnet (NetworkPolicy not enforced); recreate it to get Calico" >&2
+    fi
+    return 0
+  fi
+  echo "creating kind cluster '$c'..."
+  if wants_calico "$c"; then
+    # nodes stay NotReady until a CNI exists, so don't --wait here
+    kind create cluster --image "$IMAGE" --config "$KLAB_HOME/clusters/$c.yaml" || return 1
+    install_calico "$c" || return 1
+  else
+    kind create cluster --image "$IMAGE" --config "$KLAB_HOME/clusters/$c.yaml" --wait 120s || return 1
+  fi
+}
+
 cmd_up() {
   local fast=0
-  [ "${1:-}" = "--fast" ] && fast=1
+  case "${1:-}" in
+    "") ;;
+    --fast) fast=1 ;;
+    *) echo "usage: klab up [--fast]" >&2; return 1 ;;
+  esac
   export PATH="$HOME/.local/bin:$PATH"
   inotify_raise || return 1
   for c in cluster1 cluster2; do
-    if kind get clusters 2>/dev/null | grep -qx "$c"; then
-      echo "cluster '$c' already exists, skipping create"
-    else
-      echo "creating kind cluster '$c'..."
-      kind create cluster --image "$IMAGE" --config "$KLAB_HOME/clusters/$c.yaml" --wait 120s || return 1
-    fi
+    create_cluster "$c" || return 1
   done
   merge_kubeconfigs
   heal_cluster1
@@ -212,12 +270,7 @@ cmd_down() {
 cmd_sandbox_up() {
   export PATH="$HOME/.local/bin:$PATH"
   inotify_raise || return 1
-  if kind get clusters 2>/dev/null | grep -qx sandbox; then
-    echo "cluster 'sandbox' already exists, skipping create (use: klab sandbox reset for a fresh one)"
-  else
-    echo "creating kind cluster 'sandbox' (1 control-plane + 2 workers)..."
-    kind create cluster --image "$IMAGE" --config "$KLAB_HOME/clusters/sandbox.yaml" --wait 120s || return 1
-  fi
+  create_cluster sandbox || return 1
   merge_kubeconfigs
   kubectl --context sandbox get nodes -o wide
   echo

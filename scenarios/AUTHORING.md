@@ -34,4 +34,5 @@ Rules:
   fields), NOT live traffic — no ingress controller is installed.
 - NetworkPolicy questions: verified by resource fields AND (cluster1 only)
   live connectivity probes with `-f`-less `kubectl run --rm -i --restart=Never`
-  curl pods, because kindnet enforces NetworkPolicy on cluster1.
+  curl pods, because cluster1 runs Calico (kindnet disabled), which enforces
+  NetworkPolicy. cluster2 still uses kindnet: do not rely on enforcement there.

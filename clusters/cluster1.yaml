@@ -4,6 +4,9 @@ apiVersion: kind.x-k8s.io/v1alpha4
 name: cluster1
 networking:
   kubeProxyMode: iptables
+  # no kindnet: klab installs Calico so NetworkPolicy is actually enforced
+  disableDefaultCNI: true
+  podSubnet: 10.10.0.0/16     # avoid overlapping common LAN ranges; klab sets Calico's pool to match
 nodes:
 - role: control-plane
 - role: worker
