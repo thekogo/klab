@@ -29,7 +29,8 @@ kubectl -n q14-ns get ingress q14-ing -o yaml
 ```bash
 openssl req -x509 -nodes -newkey rsa:2048 -days 365 \
   -keyout /tmp/q14.key -out /tmp/q14.crt \
-  -subj "/CN=q14.app"
+  -subj "/CN=secure.q14.app" \
+  -addext "subjectAltName=DNS:secure.q14.app"
 
 kubectl -n q14-ns create secret tls q14-tls \
   --cert=/tmp/q14.crt --key=/tmp/q14.key
@@ -41,29 +42,31 @@ Verify:
 kubectl -n q14-ns get secret q14-tls
 # TYPE: kubernetes.io/tls, keys: tls.crt, tls.key
 openssl x509 -in /tmp/q14.crt -noout -subject
-# subject: CN = q14.app
+# subject: CN = secure.q14.app
 ```
 
 ## 3. TLS Ingress
 
 ```bash
 kubectl -n q14-ns get ingress q14-ing -o yaml > /tmp/q14-ing-tls.yaml
-# rename to q14-ing-tls and add:
+# rename to q14-ing-tls, change the rule host to secure.q14.app and add:
 # spec:
 #   tls:
 #   - hosts:
-#     - q14.app
+#     - secure.q14.app
 #     secretName: q14-tls
 vim /tmp/q14-ing-tls.yaml
 kubectl apply -f /tmp/q14-ing-tls.yaml
 ```
 
-(No ingress controller is installed in this cluster, so verification is based
-on the resource fields, not live traffic.)
+(klab installs no ingress controller, so verification is based on the resource
+fields, not live traffic. If you installed ingress-nginx yourself, its admission
+webhook rejects two Ingresses with the same host and path, which is why the TLS
+Ingress has its own host.)
 
 ```bash
 kubectl -n q14-ns get ingress
-# NAME           CLASS   HOSTS     ADDRESS   PORTS
-# q14-ing        nginx   q14.app             80
-# q14-ing-tls    nginx   q14.app             80, 443
+# NAME           CLASS   HOSTS            ADDRESS   PORTS
+# q14-ing        nginx   q14.app                    80
+# q14-ing-tls    nginx   secure.q14.app             80, 443
 ```
