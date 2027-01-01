@@ -61,7 +61,7 @@ k config get-contexts      # มี cluster1 กับ cluster2 เหมือ�
 | `./klab verify <n>` | ตรวจแค่ข้อเดียว (ใช้เช็คตอนทำ ๆ อยู่) |
 | `./klab solution <n>` | ดูเฉลย (มี confirm กันกดพลาด) |
 | `./klab ssh <node>` | shell เข้าโหนด เหมือน `ssh` ในสอบจริง |
-| `./klab sandbox up` | สร้างคลัสเตอร์เปล่า `sandbox` (1 control plane + 2 worker) ไม่มีโจทย์ ไว้ฝึกอิสระ |
+| `./klab sandbox up` | สร้างคลัสเตอร์ `sandbox` (1 control plane + 2 worker) ไม่มีโจทย์ ไว้ฝึกอิสระ พร้อม ingress-nginx และ NGINX Gateway Fabric |
 | `./klab sandbox down` | ลบคลัสเตอร์ sandbox (ไม่กระทบ cluster1/cluster2) |
 | `./klab sandbox reset` | ลบแล้วสร้าง sandbox ใหม่ให้สะอาด |
 
@@ -176,6 +176,18 @@ cluster1 และ sandbox สร้างด้วย `disableDefaultCNI: true`
 
 คลัสเตอร์ที่สร้างไว้ก่อนเปลี่ยนมาใช้ Calico ยังเป็น kindnet อยู่ (`klab up` จะเตือน)
 ต้องสร้างใหม่: `./klab reset` (ล้างคำตอบทั้งหมด) หรือ `./klab sandbox reset`
+
+### Ingress และ Gateway ใน sandbox
+
+`./klab sandbox up` ลง controller จริงให้ทั้งสองแบบ จึงยิง traffic ทดสอบได้:
+
+- **Ingress**: ingress-nginx, `ingressClassName: nginx`, NodePort คงที่ 30080 (HTTP) / 30443 (HTTPS)
+- **Gateway API**: NGINX Gateway Fabric, `gatewayClassName: nginx` — แต่ละ Gateway ได้ Service
+  แบบ NodePort ของตัวเอง ใน namespace เดียวกับ Gateway (พอร์ตสุ่ม ดูด้วย `kubectl get svc`)
+
+ทดสอบ: `curl -H 'Host: <host>' http://<node INTERNAL-IP>:30080/`
+ถ้า sandbox มีอยู่แล้ว รัน `./klab sandbox up` ซ้ำเพื่อลงเพิ่มได้โดยไม่ต้องลบคลัสเตอร์
+(เฉพาะ sandbox — cluster1/cluster2 ไม่มี controller)
 
 ## ขอบเขต v1 (ข้อจำกัดที่ควรรู้)
 
