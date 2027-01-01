@@ -15,6 +15,16 @@ KLAB_CLUSTERS="cluster1 cluster2 sandbox"
 # sandbox): kindnet does not reliably enforce NetworkPolicy, Calico does.
 CALICO_VERSION="v3.33.1"
 CALICO_MANIFEST="https://raw.githubusercontent.com/projectcalico/calico/$CALICO_VERSION/manifests/calico.yaml"
+# Sandbox addons: a real Ingress controller and a real Gateway API controller.
+# GATEWAY_API_VERSION must be the one NGINX Gateway Fabric's release supports.
+INGRESS_NGINX_VERSION="v1.15.1"
+INGRESS_NGINX_MANIFEST="https://raw.githubusercontent.com/kubernetes/ingress-nginx/controller-$INGRESS_NGINX_VERSION/deploy/static/provider/baremetal/deploy.yaml"
+INGRESS_HTTP_NODEPORT=30080
+INGRESS_HTTPS_NODEPORT=30443
+NGF_VERSION="v2.9.2"
+NGF_BASE="https://raw.githubusercontent.com/nginx/nginx-gateway-fabric/$NGF_VERSION/deploy"
+GATEWAY_API_VERSION="v1.7.0"
+GATEWAY_API_MANIFEST="https://github.com/kubernetes-sigs/gateway-api/releases/download/$GATEWAY_API_VERSION/standard-install.yaml"
 
 usage() {
   cat <<'EOF'
@@ -33,9 +43,10 @@ klab — local CKA practice simulator (kind-based)
   klab ssh <node>      shell into a node (cluster1-master1, cluster1-worker1, cluster2-master1)
 
 Sandbox (clean cluster for free practice, independent of the exam clusters):
-  klab sandbox up      create cluster 'sandbox': 1 control-plane + 2 workers, no scenarios
+  klab sandbox up      create cluster 'sandbox': 1 control-plane + 2 workers, no scenarios,
+                       with ingress-nginx and NGINX Gateway Fabric (class 'nginx' for both)
   klab sandbox down    delete the sandbox cluster
-  klab sandbox reset   down + up (fresh, empty cluster)
+  klab sandbox reset   down + up (fresh cluster)
   nodes: sandbox-master1, sandbox-worker1, sandbox-worker2 (klab ssh <node>)
 
 Question sets: cka-a (17 questions, default), cka-b (13 questions)
@@ -271,17 +282,68 @@ cmd_down() {
 }
 
 # ---- sandbox: clean 1 control-plane + 2 worker cluster, no scenarios ----
+# fetch_manifest <file> <url>: download once into .state, print the local path
+fetch_manifest() {
+  local f="$STATE_DIR/$1"
+  if [ ! -s "$f" ]; then
+    curl -fsSL "$2" -o "$f.tmp" && mv "$f.tmp" "$f" || {
+      rm -f "$f.tmp"; echo "ERROR: could not download $2" >&2; return 1; }
+  fi
+  echo "$f"
+}
+
+# Both are safe to re-run on an existing sandbox.
+install_sandbox_ingress() {
+  local m
+  m="$(fetch_manifest "ingress-nginx-$INGRESS_NGINX_VERSION.yaml" "$INGRESS_NGINX_MANIFEST")" || return 1
+  echo "installing ingress-nginx $INGRESS_NGINX_VERSION on 'sandbox'..."
+  # fixed NodePorts instead of random ones
+  sed -e "s|^    targetPort: http\$|&\n    nodePort: $INGRESS_HTTP_NODEPORT|" \
+      -e "s|^    targetPort: https\$|&\n    nodePort: $INGRESS_HTTPS_NODEPORT|" "$m" \
+    | kubectl --context sandbox apply --server-side --force-conflicts -f - >/dev/null || {
+    echo "ERROR: could not apply ingress-nginx" >&2; return 1; }
+  kubectl --context sandbox -n ingress-nginx rollout status deploy/ingress-nginx-controller --timeout=300s >/dev/null \
+    || { echo "ERROR: ingress-nginx not ready" >&2; return 1; }
+  echo "ingress-nginx ready (IngressClass 'nginx')"
+}
+
+install_sandbox_gateway() {
+  local api crds m f
+  api="$(fetch_manifest "gateway-api-$GATEWAY_API_VERSION.yaml" "$GATEWAY_API_MANIFEST")" || return 1
+  crds="$(fetch_manifest "ngf-crds-$NGF_VERSION.yaml" "$NGF_BASE/crds.yaml")" || return 1
+  m="$(fetch_manifest "ngf-$NGF_VERSION.yaml" "$NGF_BASE/nodeport/deploy.yaml")" || return 1
+  echo "installing Gateway API $GATEWAY_API_VERSION + NGINX Gateway Fabric $NGF_VERSION on 'sandbox'..."
+  for f in "$api" "$crds"; do
+    kubectl --context sandbox apply --server-side --force-conflicts -f "$f" >/dev/null || {
+      echo "ERROR: could not apply $f" >&2; return 1; }
+    # the file also holds non-CRD objects, which never report Established
+    kubectl --context sandbox wait --for=condition=Established -f "$f" --timeout=60s >/dev/null 2>&1 || true
+  done
+  # Local would answer only on the node running the Gateway's pod
+  sed 's|externalTrafficPolicy: Local|externalTrafficPolicy: Cluster|' "$m" \
+    | kubectl --context sandbox apply --server-side --force-conflicts -f - >/dev/null || {
+    echo "ERROR: could not apply NGINX Gateway Fabric" >&2; return 1; }
+  kubectl --context sandbox -n nginx-gateway rollout status deploy/nginx-gateway --timeout=300s >/dev/null \
+    && kubectl --context sandbox wait --for=condition=Accepted gatewayclass/nginx --timeout=120s >/dev/null \
+    || { echo "ERROR: NGINX Gateway Fabric not ready" >&2; return 1; }
+  echo "NGINX Gateway Fabric ready (GatewayClass 'nginx')"
+}
+
 cmd_sandbox_up() {
   export PATH="$HOME/.local/bin:$PATH"
   inotify_raise || return 1
   create_cluster sandbox || return 1
   merge_kubeconfigs
+  install_sandbox_ingress || return 1
+  install_sandbox_gateway || return 1
   kubectl --context sandbox get nodes -o wide
   echo
   echo "Sandbox ready. Use it with:"
   echo "  export KUBECONFIG=$KUBECONFIG_KLAB"
   echo "  kubectl config use-context sandbox"
   echo "  klab ssh sandbox-master1 | sandbox-worker1 | sandbox-worker2"
+  echo "Ingress:  class 'nginx', http://<node INTERNAL-IP>:$INGRESS_HTTP_NODEPORT, https://<node INTERNAL-IP>:$INGRESS_HTTPS_NODEPORT"
+  echo "Gateway:  class 'nginx', each Gateway gets its own NodePort service (kubectl get svc -A)"
 }
 
 cmd_sandbox_down() {
