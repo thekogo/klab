@@ -1,7 +1,7 @@
 # klab — ซิมมูเลเตอร์ฝึกสอบ CKA บนเครื่องตัวเอง
 
 ซิมมูเลเตอร์สอบ CKA ที่รันบนเครื่องของคุณเอง:
-ข้อสอบ 17 ข้อครบทุก domain บนคลัสเตอร์ Kubernetes 2 ตัว (v1.37 เทียบเท่าข้อสอบจริง),
+โจทย์ 30 ข้อใน 2 ชุด (cka-a 17 ข้อ, cka-b 13 ข้อ) ครบทุก domain บนคลัสเตอร์ Kubernetes 2 ตัว (v1.37 เทียบเท่าข้อสอบจริง),
 จับเวลา 120 นาที, ตรวจคะแนนอัตโนมัติราย sub-task พร้อมเฉลยละเอียด — ทำงานบน
 kind + Docker (WSL2)
 
@@ -15,7 +15,8 @@ Services & Networking, Workloads & Scheduling, Storage
 
 - Docker (ทดสอบบน Docker 28 / WSL2, เครื่อง 12 CPU / 15GB RAM ก็เกินพอ)
 - `kubectl` และ `kind` ใน `~/.local/bin` (หรืออยู่ใน PATH แล้ว)
-- `jq`, `curl`
+- `jq`, `curl`, `openssl`
+- `helm` (เฉพาะ cka-b ข้อ 2)
 
 ## เริ่มใช้งาน (Quick start)
 
@@ -97,6 +98,37 @@ master1 + worker1 + worker2) ไม่ได้รับผลกระทบ
 Troubleshooting 30% / Cluster Architecture 25% / Networking 20% /
 Workloads 15% / Storage 10%
 
+## ชุดข้อสอบ (cka-b) — 13 ข้อ
+
+หัวข้อที่ไม่ซ้ำกับ cka-a เลือกชุดด้วยตัวแปร `KLAB_SET`:
+
+```bash
+export KLAB_SET=cka-b   # มีผลกับทุกคำสั่ง klab ใน shell นี้
+./klab reset            # ลบคลัสเตอร์เดิม (คำตอบเดิมหายหมด) แล้วเริ่มชุด cka-b
+./klab start
+```
+
+กลับไปชุดแรก: `unset KLAB_SET` แล้ว `./klab reset`
+
+| # | โจทย์ | Domain | Cluster |
+|---|------|--------|---------|
+| 1 | ออก client certificate ให้ user ใหม่ (CSR + kubeconfig) | Cluster Architecture | cluster1 |
+| 2 | Helm: install / upgrade / rollback / template | Cluster Architecture | cluster1 |
+| 3 | Static pod + ไล่ลบ pod ที่ลบแล้วกลับมาเอง | Cluster Architecture | cluster1 |
+| 4 | ConfigMap & Secret (env, volume, immutable) | Workloads | cluster1 |
+| 5 | Init container + native sidecar | Workloads | cluster1 |
+| 6 | DaemonSet ทุกโหนด + PriorityClass | Workloads | cluster1 |
+| 7 | ย้าย Ingress ไป Gateway API (HTTPS + แบ่ง traffic) | Networking | cluster1 |
+| 8 | NodePort / headless / ExternalName + DNS | Networking | cluster1 |
+| 9 | StatefulSet + volumeClaimTemplates | Storage | cluster1 |
+| 10 | กู้ข้อมูลจาก PV ที่ค้าง Released | Storage | cluster1 |
+| 11 | Deployment ไม่มี pod เพราะ ResourceQuota + LimitRange | Troubleshooting | cluster1 |
+| 12 | logs, `--previous`, `top` + rollout ที่พังสองจุด | Troubleshooting | cluster1 |
+| 13 | โหนด NotReady (kubelet) | Troubleshooting | cluster2 |
+
+แนะนำให้ `reset` ทุกครั้งที่สลับชุด: ข้อ 13 ของทั้งสองชุดทำให้ cluster2 พังโดยตั้งใจ
+(cka-a: scheduler, cka-b: kubelet) ถ้าข้ามไปโดยยังไม่แก้ อีกชุดจะ setup ไม่สำเร็จหรือทำต่อไม่ได้
+
 ## เทคนิคทำข้อสอบ (ใช้ได้กับของจริง)
 
 - **ทำแบบ 3-pass**: รอบแรกเก็บข้อง่าย รอบสองกลับมาทำข้อที่ติด flag ไว้
@@ -110,7 +142,7 @@ Workloads 15% / Storage 10%
 
 ## เพิ่มข้อสอบเอง / สร้างชุดใหม่
 
-อ่าน `scenarios/AUTHORING.md` — แต่ละข้อคือโฟลเดอร์ใน `scenarios/cka-a/` ที่มี 5 ไฟล์:
+อ่าน `scenarios/AUTHORING.md` — แต่ละข้อคือโฟลเดอร์ใน `scenarios/<ชื่อชุด>/` ที่มี 5 ไฟล์:
 
 ```
 meta         domain + context
@@ -131,6 +163,7 @@ lib/common.sh     helper ร่วม (k1/k2, kssh, check/check_eq/check_contain
 clusters/         kind cluster configs (cluster1 = cp+2 workers, cluster2 = cp, sandbox = cp+2 workers)
                   cluster1 + sandbox ใช้ Calico เป็น CNI (disableDefaultCNI) เพื่อให้ NetworkPolicy บังคับใช้จริง
 scenarios/cka-a/  ชุดข้อสอบ 17 ข้อ
+scenarios/cka-b/  ชุดข้อสอบ 13 ข้อ
 scenarios/AUTHORING.md  contract สำหรับเขียนข้อใหม่
 .state/           kubeconfig รวม (klab.kubeconfig), timer, setup logs
 ```
@@ -149,8 +182,7 @@ cluster1 และ sandbox สร้างด้วย `disableDefaultCNI: true`
 - **ไม่จำลอง kubeadm build/upgrade และ HA control plane** — kind สร้างคลัสเตอร์
   มาให้แล้ว และไม่รองรับ upgrade ในที่; ข้อ etcd จึงครอบ snapshot/restore ลง
   data dir ใหม่ (เหมือนที่ข้อสอบถามจริง) แต่ไม่ restore ทับคลัสเตอร์ที่ใช้อยู่
-- **ไม่มี Helm** (competency Kustomize ครอบที่ข้อ 17 แล้ว)
-- ข้อ 14 (Ingress) ตรวจจาก manifest fields — ไม่มี ingress controller
+- cka-a ข้อ 14 (Ingress) และ cka-b ข้อ 7 (Gateway API) ตรวจจาก manifest fields — ไม่มี ingress/gateway controller
   ซึ่งตรงกับสอบจริงที่ให้คะแนนที่ resource ที่สร้าง
 - คะแนนนับทุก sub-task เท่ากัน (ข้อสอบจริงมี weight ต่อข้อ)
 - ใช้เนื้อหาสาธารณะเท่านั้น: สไตล์โจทย์อิง CKA curriculum ที่เผยแพร่และ

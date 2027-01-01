@@ -44,6 +44,14 @@ ksshx() {
 # make helpers usable inside `bash -c` checks in verify scripts
 export -f k1 k2 ksshx node_container 2>/dev/null || true
 
+# recreate_ns <k1|k2> <namespace> — delete the namespace, wait until it is gone, create it empty
+recreate_ns() {
+  local k="$1" ns="$2" _i
+  "$k" delete ns "$ns" --ignore-not-found --wait=false >/dev/null 2>&1
+  for _i in $(seq 1 90); do "$k" get ns "$ns" >/dev/null 2>&1 || break; sleep 2; done
+  "$k" create ns "$ns" >/dev/null
+}
+
 # ---- verification helpers (used by scenario verify.sh) ----
 _CHECK_N=0
 _emit() { # _emit PASS|FAIL desc

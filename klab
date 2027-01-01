@@ -26,7 +26,7 @@ klab — local CKA practice simulator (kind-based)
   klab start           start/restart the 120-minute exam session timer
   klab time            show remaining session time
   klab questions       list all questions (id, domain, points)
-  klab q <n>           show question n (1..17)
+  klab q <n>           show question n
   klab score           run all verifiers: overall %, per-question subtask breakdown
   klab solution <n>    show the official solution for question n (asks to confirm)
   klab verify <n>      run only question n's verifier (debugging aid)
@@ -37,6 +37,10 @@ Sandbox (clean cluster for free practice, independent of the exam clusters):
   klab sandbox down    delete the sandbox cluster
   klab sandbox reset   down + up (fresh, empty cluster)
   nodes: sandbox-master1, sandbox-worker1, sandbox-worker2 (klab ssh <node>)
+
+Question sets: cka-a (17 questions, default), cka-b (13 questions)
+  KLAB_SET=cka-b klab reset     fresh clusters with set cka-b
+  export KLAB_SET=cka-b         use set cka-b for all klab commands in this shell
 
 Environment:
   export KUBECONFIG=$KLAB_HOME/.state/klab.kubeconfig

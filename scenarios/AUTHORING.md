@@ -1,6 +1,6 @@
 # Scenario authoring contract (q00-template)
 
-Each question lives in `scenarios/cka-a/qNN-slug/` with exactly these files:
+Each question lives in `scenarios/<set>/qNN-slug/` with exactly these files:
 
 - `meta`        — two lines: `domain: <name>` and `context: cluster1|cluster2`
 - `question.md` — the exam task, written in CKA exam style: short story, numbered
@@ -20,14 +20,18 @@ Each question lives in `scenarios/cka-a/qNN-slug/` with exactly these files:
   explanations. Written for someone who got it wrong, not for a grader.
 
 Rules:
-- All resources are named with the question prefix (e.g. `q04-`) or live in a
+- All resources are named with the question prefix (`q04-` in set cka-a, `b04-` in
+  set cka-b) or live in a
   namespace `<slug-ns>` created by setup.sh. Never touch other questions'
   resources or shared namespaces (default/kube-system) except documented addons.
 - Cluster2 questions: meta `context: cluster2`, use `k2`.
 - 3–5 subtasks per question. Subtasks should be verifiable with kubectl/JSONPath
   or node commands (ksshx), never by timing or human judgement.
-- Don't require helm unless the setup installs it in-cluster (it is NOT
-  installed; use `kubectl apply` equivalents or raw manifests).
+- Use `recreate_ns <k1|k2> <ns>` from `lib/common.sh` to reset a namespace.
+- `check` also accepts shell functions; define one per check instead of nesting
+  quotes in `bash -c` (see set cka-b).
+- helm is optional on the user's machine: only use it in a question about Helm,
+  with a chart that ships in the question folder (see cka-b q02).
 - PersistentVolumes: use `storageclass: standard` (kind local-path) or
   manual hostPath PVs with `ksshx mkdir -p /tmp/...` on the right node.
 - Ingress/Gateway API: ask only for resource creation (verified by manifest
