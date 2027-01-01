@@ -5,6 +5,8 @@ All commands against `cluster1`, namespace `q14-ns`.
 ## 1. Create the Ingress
 
 ```bash
+kubectl get ingressclass   # confirm the class name: nginx
+
 kubectl -n q14-ns create ingress q14-ing \
   --class=nginx \
   --rule="q14.app/*=q14-svc:80"
@@ -59,7 +61,7 @@ vim /tmp/q14-ing-tls.yaml
 kubectl apply -f /tmp/q14-ing-tls.yaml
 ```
 
-(klab installs no ingress controller, so verification is based on the resource
+(klab creates the `nginx` IngressClass but installs no ingress controller, so verification is based on the resource
 fields, not live traffic. If you installed ingress-nginx yourself, its admission
 webhook rejects two Ingresses with the same host and path, which is why the TLS
 Ingress has its own host.)
